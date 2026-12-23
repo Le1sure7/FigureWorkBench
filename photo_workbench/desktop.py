@@ -10,17 +10,18 @@ import sqlite3
 from threading import Event
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal, Slot
-from PySide6.QtGui import QFont, QFontDatabase, QIcon, QImage, QPixmap
+from PySide6.QtGui import QFont, QFontDatabase, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QScrollArea, QSizePolicy, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from . import __version__
 from .aae import Sidecar, read_sidecar
 from .catalog import Catalog, PhotoAsset, discover
 from .imaging import PhotoPreview, PhotoReadError, load_photo, thumbnail
-from .theme import STYLE
+from .theme import configure_window
 
 USER_ROLE = Qt.ItemDataRole.UserRole
 ALIGN_CENTER = Qt.AlignmentFlag.AlignCenter
@@ -97,28 +98,51 @@ class Jobs(QObject):
             pool.shutdown(wait=True, cancel_futures=True)
 
 
+class PhotoLabel(QLabel):
+    def paintEvent(self, event):
+        source = self.pixmap()
+        if source.isNull():
+            return super().paintEvent(event)
+        # Paint directly into the visible area, without allocating a giant zoomed bitmap.
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(self.rect(), source)
+        painter.end()
+
+
 class PreviewCanvas(QScrollArea):
+    zoom_changed = Signal(bool)
+
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("canvas")
         self.setAlignment(ALIGN_CENTER)
         self.setWidgetResizable(False)
-        self.label = QLabel(" ")
+        self.setToolTip("Ctrl + 滚轮缩放图片，双击适应窗口\nCtrl + 加号或减号调整字号，Ctrl + 0 恢复默认字号")
+        self.label = PhotoLabel(" ")
         self.label.setAlignment(ALIGN_CENTER)
         self.label.setWordWrap(True)
         self.label.setObjectName("canvasLabel")
         self.setWidget(self.label)
         self.pixmap: QPixmap | None = None
         self.actual_size = False
+        self.zoom_width = None
 
     def show_message(self, text: str) -> None:
         self.pixmap = None
+        self.zoom_width = None
+        self.actual_size = False
         self.label.setText(text)
         self.render_view()
 
-    def show_image(self, data: bytes, actual_size: bool = False) -> None:
+    def show_image(self, data: bytes, actual_size: bool = False, *, reset=False) -> None:
         self.pixmap = QPixmap.fromImage(QImage.fromData(data))
+        self.label.setPixmap(self.pixmap)
         self.actual_size = actual_size
+        if actual_size:
+            self.zoom_width = self.pixmap.width()
+        elif reset:
+            self.zoom_width = None
         self.render_view()
 
     def resizeEvent(self, event) -> None:
@@ -126,18 +150,48 @@ class PreviewCanvas(QScrollArea):
         self.render_view()
 
     def render_view(self) -> None:
-        viewport = self.viewport().size()
-        if self.pixmap is None:
+        viewport = self.maximumViewportSize()
+        if self.pixmap is None or self.pixmap.isNull():
             self.label.resize(viewport)
-        elif self.actual_size:
-            self.label.setPixmap(self.pixmap)
-            self.label.resize(self.pixmap.size())
+        elif self.zoom_width is not None:
+            width = round(self.zoom_width)
+            height = max(1, round(width * self.pixmap.height() / self.pixmap.width()))
+            self.label.resize(width, height)
         elif viewport.width() > 48 and viewport.height() > 48:
             target = viewport - QSize(40, 40)
             target = target.boundedTo(self.pixmap.size())
-            scaled = self.pixmap.scaled(target, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            self.label.setPixmap(scaled)
-            self.label.resize(viewport)
+            self.label.resize(self.pixmap.size().scaled(target, Qt.AspectRatioMode.KeepAspectRatio))
+
+    def wheelEvent(self, event):
+        if not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            return super().wheelEvent(event)
+        event.accept()
+        point = event.position().toPoint()
+        local = self.label.mapFrom(self.viewport(), point)
+        if self.pixmap is None or self.pixmap.isNull() or not self.label.rect().contains(local):
+            return
+        steps = event.angleDelta().y() / 120 or event.pixelDelta().y() / 100
+        if not steps:
+            return
+        x, y = local.x() / self.label.width(), local.y() / self.label.height()
+        width = (self.zoom_width or self.label.width()) * 1.2 ** max(-8, min(8, steps))
+        aspect = self.pixmap.width() / max(self.pixmap.width(), self.pixmap.height())
+        self.zoom_width = max(1, min(30000 * aspect, max(32 * aspect, width)))
+        self.actual_size = False
+        self.render_view()
+        self.horizontalScrollBar().setValue(round(x * self.label.width() - point.x()))
+        self.verticalScrollBar().setValue(round(y * self.label.height() - point.y()))
+        self.zoom_changed.emit(True)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.zoom_width is not None:
+            self.zoom_width = None
+            self.actual_size = False
+            self.render_view()
+            self.zoom_changed.emit(False)
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
 
 
 def _label(text: str, name: str) -> QLabel:
@@ -161,7 +215,7 @@ def _value(value) -> str:
 
 
 def describe_sidecars(records: list[Sidecar]) -> str:
-    panels = ["AAE 保存 Apple 编辑记录。参数只供查看，Apple 效果未复现。"]
+    panels = ["AI 修图可结合已验证的原片视差，参考 AAE 的光圈和对焦框。其他 Apple 编辑仅供查看。"]
     hashes: dict[str, str] = {}
     for record in records:
         lines = [record.path.name, record.status]
@@ -261,7 +315,7 @@ class MainWindow(QMainWindow):
         self.photo: PhotoPreview | None = None
         self.assets: dict[str, PhotoAsset] = {}
         self.rows: dict[str, QListWidgetItem] = {}
-        self.setWindowTitle("手办照片库")
+        self.setWindowTitle(f"手办照片库 · FigureWorkbench {__version__}")
         bounds = self.screen().availableGeometry()
         self.resize(min(1330, bounds.width() - 28), min(830, bounds.height() - 58))
         self.setMinimumSize(780, 460)
@@ -270,8 +324,8 @@ class MainWindow(QMainWindow):
         families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
         self.setFont(QFont("Microsoft YaHei UI" if "Microsoft YaHei UI" in families else
                            families[0] if families else "Segoe UI", 10))
-        self.setStyleSheet(STYLE)
         self._build()
+        configure_window(self)
         self.jobs.imported.connect(self._imported)
         self.jobs.thumbnail_ready.connect(self._thumbnail_ready)
         self.jobs.details_ready.connect(self._details_ready)
@@ -376,6 +430,7 @@ class MainWindow(QMainWindow):
         mid_layout.addLayout(self.toolbar)
         mid.installEventFilter(self)
         self.canvas = PreviewCanvas()
+        self.canvas.zoom_changed.connect(self._zoom_changed)
         mid_layout.addWidget(self.canvas, 1)
         self.image_label = _label("", "muted")
         self.image_label.setWordWrap(True)
@@ -402,10 +457,20 @@ class MainWindow(QMainWindow):
         bottom.addWidget(self.progress)
         body.addLayout(bottom)
 
+    def adjust_for_font(self, scale):
+        self.toolbar_threshold = round(605 * max(1, scale))
+        self.preview_panel.setMinimumWidth(325 + round(215 * max(0, scale - 1)))
+        self.setMinimumWidth(780 + round(215 * max(0, scale - 1)))
+        self._layout_toolbar()
+
+    def _layout_toolbar(self):
+        direction = QHBoxLayout.Direction
+        compact = self.preview_panel.width() < getattr(self, "toolbar_threshold", 605)
+        self.toolbar.setDirection(direction.TopToBottom if compact else direction.LeftToRight)
+
     def eventFilter(self, watched, event):
         if watched is self.preview_panel and event.type() == QEvent.Type.Resize:
-            direction = QHBoxLayout.Direction
-            self.toolbar.setDirection(direction.TopToBottom if watched.width() < 605 else direction.LeftToRight)
+            self._layout_toolbar()
         return super().eventFilter(watched, event)
 
     @staticmethod
@@ -631,21 +696,25 @@ class MainWindow(QMainWindow):
         if not self.photo:
             return
         index = self.mode.currentIndex()
-        self.zoom.setText("1∶1")
-        self.zoom.setEnabled(index == 0)
+        self._zoom_changed(False)
         if index > 0:
             depth = self.photo.depth.maps[index - 1]
-            self.canvas.show_image(depth.preview)
+            self.canvas.show_image(depth.preview, reset=True)
             self.image_label.setText(f"{depth.size[0]} × {depth.size[1]}  ·  深度编码预览，方向与主图对齐待验证")
         else:
-            self.canvas.show_image(self.photo.preview)
+            self.canvas.show_image(self.photo.preview, reset=True)
             self.image_label.setText(f"{self.photo.size[0]} × {self.photo.size[1]}  ·  {self.photo.color}")
+
+    def _zoom_changed(self, zoomed):
+        self.zoom.setText("适应" if zoomed else "1∶1")
+        self.zoom.setToolTip("恢复适应窗口" if zoomed else "查看原图像素尺寸")
+        self.zoom.setEnabled(zoomed or self.mode.currentIndex() == 0)
 
     @Slot()
     def _zoom(self) -> None:
         if self.photo is None:
             return
-        if self.canvas.actual_size:
+        if self.canvas.zoom_width is not None:
             self._show_preview()
             return
         self.zoom.setEnabled(False)
@@ -662,7 +731,7 @@ class MainWindow(QMainWindow):
         self.zoom.setEnabled(True)
         if data:
             self.canvas.show_image(data, actual_size=True)
-            self.zoom.setText("适应")
+            self._zoom_changed(True)
         self.status.setText(f"无法读取原尺寸  {error}" if error else "原尺寸预览  ·  拖动滚动条查看细节")
 
     @Slot()

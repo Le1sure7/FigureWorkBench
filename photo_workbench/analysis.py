@@ -108,10 +108,11 @@ def _relative_sharpness(values: np.ndarray, region: np.ndarray) -> float:
 
 def assess(
     image: np.ndarray, box: Box | None = None, *, keep_transparent: bool = True,
-    embedded_depth: bool = False,
+    embedded_depth: bool = False, subject: np.ndarray | None = None,
 ) -> Assessment:
     rgb = fit_rgb(image, 720)
-    mask = segment(rgb, box)
+    mask = (segment(rgb, box) if subject is None else
+            cv2.resize(subject, rgb.shape[1::-1], interpolation=cv2.INTER_LINEAR))
     fg = mask > 127
     bg = ~fg
     g = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)

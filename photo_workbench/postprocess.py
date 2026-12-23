@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from .analysis import fit_rgb
 from .depth import DepthSettings, Geometry, render, resize_mask
 from .ai_retouch import retouch
 
@@ -29,6 +30,42 @@ class Color:
     mid_curve: float = 0
 
 
+def suggest_color(image: np.ndarray, subject_median: int | None) -> Color:
+    """Suggest editable global corrections in slider increments, alongside local AI."""
+    rgb = fit_rgb(image, 480)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    low, mid, high = np.percentile(gray, (5, 50, 95))
+    peak = np.percentile(rgb.max(axis=2), 99)
+    # Favor the subject, but leave headroom in every channel for bright backgrounds.
+    center = mid if subject_median is None else .65 * subject_median + .35 * mid
+    exposure = (120 - center) * .38
+    headroom = max(0, (250 - peak) * 1.1)
+    chroma = np.ptp(rgb, axis=2)
+    # Only estimate a cast when enough near-neutral midtones are available.
+    neutral = (chroma <= 18) & (gray > 65) & (gray < 235)
+    temperature = tint = 0
+    if neutral.mean() >= .05:
+        red, green, blue = np.median(rgb[neutral], axis=0)
+        temperature = (blue - red) * .9
+        tint = (green - (red + blue) / 2) * 1.2
+
+    def slider(value, minimum, maximum):
+        return int(round(np.clip(value, minimum, maximum))) / 100
+
+    return Color(
+        exposure=slider(exposure, -30, min(30, headroom)),
+        temperature=slider(temperature, -12, 12),
+        tint=slider(tint, -10, 10),
+        highlights=slider((210 - high) * .48, -20, 0),
+        shadows=slider((52 - low) * .32, 0, 15),
+        contrast=slider((185 - (high - low)) * .13, -6, 15),
+        whites=slider((224 - high) * .12, -4, 8),
+        blacks=slider((low - 25) * -.15, -8, 3),
+        vibrance=slider((68 - np.percentile(chroma, 75)) * .17, 0, 10),
+        mid_curve=slider((120 - center) * .09, -7, 7),
+    )
+
+
 @dataclass(frozen=True)
 class Recipe:
     depth_on: bool = False
@@ -46,6 +83,7 @@ class Recipe:
     ai_lights: int = 0
     ai_texture: int = 0
     ai_noise: int = 0
+    apple_depth_source: str = ""
 
 
 @dataclass(frozen=True)

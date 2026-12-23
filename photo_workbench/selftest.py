@@ -50,6 +50,14 @@ def run(app, report, source=None):
             if not recipe.ai_on or "ai" not in masks:
                 raise RuntimeError("AI preview not ready")
             result["ai"] = True
+            if not recipe.color_on or not editor.ai_adjust.isEnabled():
+                raise RuntimeError("Automatic color adjustments not ready")
+            editor.ai_adjust.click()
+            editor.color_sliders["exposure"].setValue(37)
+            recipe = editor.recipe()
+            if editor.controls.currentIndex() != editor.adjustment_tab or recipe.color.exposure != .37:
+                raise RuntimeError("Manual adjustments unavailable after AI")
+            result["editable_color"] = True
             editor.close()
             window.close()
             dest = folder / "results"

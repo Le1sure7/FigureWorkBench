@@ -1,5 +1,42 @@
 """Style for the local Windows Qt Widgets interface."""
 
+import re
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QApplication
+
+
+def _apply_size(window, size):
+    scale = size / 14
+    style = re.sub(r"font-size: (\d+)px", lambda m: f"font-size: {round(int(m[1]) * scale)}px", STYLE)
+    window.setStyleSheet(style)
+    window.adjust_for_font(scale)
+
+
+def _change_size(delta):
+    app = QApplication.instance()
+    current = app.property("workbenchFontSize") or 14
+    size = max(11, min(22, current + delta)) if delta else 14
+    if size != current:
+        app.setProperty("workbenchFontSize", size)
+        for window in app.topLevelWidgets():
+            if window.property("workbenchWindow"):
+                _apply_size(window, size)
+
+
+def configure_window(window):
+    window.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
+    window.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
+    window.setProperty("workbenchWindow", True)
+    for delta, keys in ((1, ("Ctrl++", "Ctrl+=", "Ctrl+Shift++", "Ctrl+Shift+=")),
+                        (-1, ("Ctrl+-",)), (0, ("Ctrl+0",))):
+        shortcut = QShortcut(window)
+        shortcut.setKeys([QKeySequence(key) for key in keys])
+        shortcut.activated.connect(lambda step=delta: _change_size(step))
+    _apply_size(window, QApplication.instance().property("workbenchFontSize") or 14)
+
+
 STYLE = """
 QWidget#root { background: #18191b; }
 QDialog#root, QWidget#editPanel, QWidget#editPage, QWidget#editViewport,
