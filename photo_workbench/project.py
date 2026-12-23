@@ -15,7 +15,7 @@ from PIL import Image, ImageCms
 from . import __version__
 from .ai_retouch import ALGORITHM, DIGEST
 from .analysis import SEGMENTER, assess, fit_rgb, pixels
-from .depth import DEFOCUS, DepthSettings, Masks, prepare_geometry
+from .depth import DEFOCUS, DepthSettings, Geometry, Masks, prepare_geometry
 from .imaging import PhotoPreview, load_photo
 from .postprocess import Color, PROCESSOR, Recipe, effects
 
@@ -104,6 +104,8 @@ def restore_recipe(file: Path, photo: PhotoPreview) -> tuple[Recipe, Masks]:
     names = ["subject", "protect", "detail", "retouch"]
     if recipe.ai_on or "ai" in data["masks"]:
         names.append("ai")
+    if recipe.apple_depth_source or "apple_depth" in data["masks"]:
+        names.append("apple_depth")
     for name in names:
         filename = data["masks"][name]
         if Path(filename).name != filename or filename != f"mask-{name}.png":
@@ -126,6 +128,9 @@ def full_source(photo: PhotoPreview) -> tuple[np.ndarray, np.ndarray | None]:
 
 
 def geometry_for(photo: PhotoPreview, masks: dict[str, np.ndarray]):
+    if "apple_depth" in masks:
+        return Geometry(masks["apple_depth"].astype(np.float32) / 255, "Apple 视差（相对）",
+                        "已通过画面对齐检查，视差随工程保存。")
     proxy = fit_rgb(pixels(photo.preview), 800)
     return prepare_geometry(proxy, masks["subject"], photo.depth.maps)
 

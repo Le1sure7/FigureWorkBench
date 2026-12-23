@@ -6,6 +6,33 @@ import shutil
 import subprocess
 import sys
 
+from photo_workbench import __version__
+
+
+def windows_version(out):
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo, StringFileInfo, StringStruct, StringTable,
+        VarFileInfo, VarStruct, VSVersionInfo,
+    )
+    version = (*map(int, __version__.split(".")), 0)
+    strings = {
+        "FileDescription": "FigureWorkbench 手办照片库",
+        "ProductName": "FigureWorkbench",
+        "OriginalFilename": "FigureWorkbench.exe",
+        "FileVersion": __version__,
+        "ProductVersion": __version__,
+    }
+    info = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=version, prodvers=version),
+        kids=[
+            StringFileInfo([StringTable("080404B0", [StringStruct(k, v) for k, v in strings.items()])]),
+            VarFileInfo([VarStruct("Translation", [2052, 1200])]),
+        ],
+    )
+    path = out / "version.txt"
+    path.write_text(str(info), encoding="utf-8")
+    return path
+
 
 def main():
     if sys.platform != "win32":
@@ -20,6 +47,7 @@ def main():
     subprocess.run([
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
         "--name", "FigureWorkbench", "--noupx", "--log-level", "WARN",
+        "--version-file", str(windows_version(out)),
         "--distpath", str(out / "dist"), "--workpath", str(out / "work"),
         "--specpath", str(out), "--paths", str(root),
         "--add-data", str(root / "models") + ";models",

@@ -19,6 +19,7 @@ from .handoff import build_handoff
 from .postprocess import Recipe
 from .project import DEFAULT_OUTPUT, INPUT_ROOTS
 from .ps_output import export_saved, find_project, preview_saved, stamp
+from .theme import configure_window
 
 
 def launch_photoshop(file: Path) -> bool:
@@ -84,11 +85,10 @@ class PhotoshopDialog(QDialog):
         body.addWidget(self.canvas, 1)
         panel = QWidget()
         panel.setObjectName("details")
-        scroll = QScrollArea()
+        scroll = self.sidebar_scroll = QScrollArea()
         scroll.setObjectName("editScroll")
         scroll.viewport().setObjectName("editViewport")
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(346)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(panel)
         sidebar = QVBoxLayout(panel)
@@ -167,7 +167,11 @@ class PhotoshopDialog(QDialog):
         self.watch = QTimer(self)
         self.watch.timeout.connect(self._poll)
         self.watch.start(1000)
+        configure_window(self)
         self._run("find", lambda: find_project(photo, workspace, Path(output)), "正在匹配原片与 PSD…")
+
+    def adjust_for_font(self, scale):
+        self.sidebar_scroll.setFixedWidth(346 + round(220 * max(0, scale - 1)))
 
     def _controls(self, *_):
         fmt = self.format.currentData()

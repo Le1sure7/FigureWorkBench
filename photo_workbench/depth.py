@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .analysis import fit_rgb
+from .analysis import Assessment, assess, fit_rgb
+from .apple_depth import AppleDepth
 from .imaging import DepthMap
 
 DEFOCUS = "depth-disk-v1"
@@ -203,6 +204,60 @@ def render(
     else:
         quality = "保护区像素保留。仍需检查未标注的透明件、发丝、底座和反光。"
     return DepthResult(out, opacity, geometry.source, quality, edge_change, strength * correction)
+
+
+@dataclass(frozen=True)
+class DepthSuggestion:
+    assessment: Assessment
+    geometry: Geometry
+    preview: DepthResult
+    strength: int
+    enabled: bool
+    reason: str
+    source: str = ""
+    focus: tuple[float, float] | None = None
+
+
+def suggest_depth(rgb, subject, protect, apple: AppleDepth | None, *, explicit=False) -> DepthSuggestion:
+    """Evaluate the actual AI mask and trial render before enabling background blur."""
+    geometry = prepare_geometry(rgb, subject, apple.maps if apple else ())
+    aligned = geometry.values is not None
+    if explicit and not aligned:
+        raise ValueError("Apple 视差未通过对齐检查。" + geometry.detail)
+    report = assess(rgb, subject=subject, embedded_depth=aligned)
+    metrics = report.metrics
+    uncertain = np.mean((subject > 45) & (subject < 210))
+    strength = 32 if aligned else 24
+    reason = ""
+    if report.confidence < .48 or uncertain > .24 or metrics["touches_frame"] > .16:
+        reason = "主体边界不确定"
+    elif metrics["separation"] > 2:
+        reason = "原片已有景深"
+    elif report.recommendation == "C" or metrics["background_edges"] < .025:
+        reason = "虚化收益较低"
+    if reason:
+        strength = 18
+    focus = None
+    source = ""
+    if aligned and apple:
+        source = apple.source
+        if apple.focus:
+            x, y = apple.focus
+            if subject[round(y * (subject.shape[0] - 1)), round(x * (subject.shape[1] - 1))] > 127:
+                focus = apple.focus
+        if apple.aperture:
+            # Approximate a virtual aperture, keeping the application's blur radius bounded.
+            strength = int(round(np.clip(56 - 11 * np.log2(apple.aperture), 10, 50)))
+            if not apple.rendered and report.confidence >= .48 and uncertain <= .24:
+                reason = ""
+        if explicit:
+            reason = ""
+    trial = render(fit_rgb(rgb, 1500), subject, protect, geometry, DepthSettings(strength=strength / 100, focus=focus))
+    if not trial.used_strength:
+        reason = "可虚化背景太小"
+    elif trial.edge_change > 19:
+        reason = "边缘变化较大"
+    return DepthSuggestion(report, geometry, trial, strength, not reason, reason, source, focus)
 
 
 class Masks:

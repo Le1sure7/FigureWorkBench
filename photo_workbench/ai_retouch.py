@@ -15,6 +15,10 @@ DIGEST = "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8"
 ALGORITHM = "u2netp-selective-luma-v1"
 
 
+class UncertainSubject(ValueError):
+    """A usable photo with insufficient separation for selective edits."""
+
+
 @dataclass(frozen=True)
 class Plan:
     mask: np.ndarray
@@ -58,8 +62,10 @@ def propose(image: np.ndarray, shape: tuple[int, int]) -> Plan:
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     field = _guided(gray, cv2.resize(probability, gray.shape[::-1]))
     core, bg = field > .82, field < .08
-    if not np.isfinite(field).all() or core.mean() < .025 or bg.mean() < .025:
-        raise ValueError("主体与背景分离不可靠，已保持原样。可手动调整曝光和保护区。")
+    if not np.isfinite(field).all():
+        raise ValueError("主体识别结果无效，已保持原样。")
+    if core.mean() < .025 or bg.mean() < .025:
+        raise UncertainSubject("主体与背景分离不可靠。")
     dark, mid, bright = np.percentile(gray[core], [15, 50, 96])
     back = float(np.median(gray[bg]))
     # Backlit photos get a gentle shadow lift. Never try to recover clipped samples.

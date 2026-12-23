@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from photo_workbench.depth import DepthSettings, Geometry, Masks, prepare_geometry, render
+from photo_workbench.depth import DepthSettings, Geometry, Masks, prepare_geometry, render, suggest_depth
 from photo_workbench.imaging import DepthMap
 
 
@@ -50,3 +50,13 @@ def test_mask_undo_redo_independent_layers():
     assert masks.undo() and not masks.layers["protect"].any()
     assert masks.redo() and np.array_equal(masks.layers["protect"], painted)
     assert np.array_equal(masks.layers["subject"], fg)
+
+
+def test_depth_suggestion_protects_detail_and_skips_plain_background():
+    rgb, mask, protect = scene()
+    proposal = suggest_depth(rgb, mask, protect, None)
+    assert proposal.enabled and proposal.strength == 24
+    assert np.any(rgb != proposal.preview.image)
+    assert np.array_equal(rgb[protect > 0], proposal.preview.image[protect > 0])
+    rgb[mask == 0] = 235
+    assert not suggest_depth(rgb, mask, protect, None).enabled

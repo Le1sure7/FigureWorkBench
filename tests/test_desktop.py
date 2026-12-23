@@ -5,9 +5,122 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from photo_workbench.desktop import MainWindow
+
+
+def test_release_version_consistency(tmp_path):
+    import tomllib
+    from photo_workbench import __version__
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    packages = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))["package"]
+    locked = next(p for p in packages if p["name"] == project["name"])
+    assert __version__ == project["version"] == locked["version"]
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(tmp_path / "workspace")
+    try:
+        assert __version__ in window.windowTitle()
+    finally:
+        window.close()
+
+
+def wheel_at(canvas, point, steps, modifiers=Qt.KeyboardModifier.ControlModifier):
+    event = QWheelEvent(QPointF(point), QPointF(canvas.viewport().mapToGlobal(point)),
+                        QPoint(), QPoint(0, 120 * steps), Qt.MouseButton.NoButton,
+                        modifiers, Qt.ScrollPhase.ScrollUpdate, False)
+    QApplication.sendEvent(canvas.viewport(), event)
+    QApplication.processEvents()
+
+
+def test_font_window_and_pointer_zoom(tmp_path):
+    from photo_workbench.editor import EditorDialog
+    from photo_workbench.imaging import load_photo
+    from photo_workbench.ps_dialog import PhotoshopDialog
+    path = tmp_path / "photo.jpg"
+    Image.new("RGB", (1100, 1100), (150, 100, 75)).save(path)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(tmp_path / "workspace")
+    window.show()
+    app.processEvents()
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    initial = window.ai.font().pixelSize()
+    QTest.keyClick(window.search, Qt.Key.Key_Equal, ctrl)
+    assert window.ai.font().pixelSize() > initial
+    editor = EditorDialog(load_photo(path), window.workspace, window, auto=False)
+    editor.resize(950, 570)
+    editor.show()
+    app.processEvents()
+    try:
+        assert editor.ai_run.font().pixelSize() == initial + 1
+        QTest.keyClick(editor.output, Qt.Key.Key_Plus, ctrl | Qt.KeyboardModifier.ShiftModifier)
+        assert editor.ai_run.font().pixelSize() == initial + 2
+        QTest.keyClick(editor.output, Qt.Key.Key_Minus, ctrl)
+        assert editor.ai_run.font().pixelSize() == initial + 1
+        for _ in range(9):
+            QTest.keyClick(editor, Qt.Key.Key_Plus, ctrl)
+        app.processEvents()
+        assert editor.ai_run.font().pixelSize() == 22
+        editor.controls.setCurrentIndex(editor.adjustment_tab)
+        app.processEvents()
+        area = editor.controls.currentWidget()
+        assert area.widget().width() <= area.viewport().width()
+        QTest.keyClick(editor, Qt.Key.Key_0, ctrl)
+        app.processEvents()
+        assert editor.ai_run.font().pixelSize() == initial
+        canvas = editor.canvas
+        start = canvas.label.width()
+        point = canvas.viewport().rect().center()
+        wheel_at(canvas, point, 5)
+        assert canvas.label.width() > start and canvas.verticalScrollBar().maximum() > 0
+        point += QPoint(35, 20)
+        def mapped():
+            local = canvas.label.mapFrom(canvas.viewport(), point)
+            return local.x() / canvas.label.width(), local.y() / canvas.label.height()
+        before = mapped()
+        wheel_at(canvas, point, 1)
+        assert max(abs(a - b) for a, b in zip(before, mapped())) < .005
+        width = canvas.label.width()
+        editor.view.setCurrentIndex(5)
+        app.processEvents()
+        assert canvas.label.width() == width
+        editor.brush.setCurrentIndex(3)
+        local = canvas.label.mapFrom(canvas.viewport(), point)
+        x, y = mapped()
+        QTest.mouseClick(canvas.label, Qt.MouseButton.LeftButton, pos=local)
+        layer = editor.masks.layers["protect"]
+        assert layer[round(y * (layer.shape[0]-1)), round(x * (layer.shape[1]-1))] > 200
+        editor.brush.setCurrentIndex(0)
+        wheel_at(canvas, point, -1, Qt.KeyboardModifier.NoModifier)
+        assert canvas.label.width() == width
+        wheel_at(canvas, point, -1)
+        assert canvas.label.width() < width
+        QTest.mouseDClick(canvas.label, Qt.MouseButton.LeftButton, pos=canvas.label.rect().center())
+        app.processEvents()
+        assert canvas.zoom_width is None
+        ps = PhotoshopDialog(editor.photo, window.workspace, editor, output=tmp_path / "out")
+        ps.show()
+        wait_for(app, lambda: not ps.busy)
+        try:
+            for widget in (window, editor, ps):
+                assert widget.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
+                assert widget.windowFlags() & Qt.WindowType.WindowMinimizeButtonHint
+                widget.showMaximized()
+                app.processEvents()
+                assert widget.isMaximized()
+                widget.showMinimized()
+                app.processEvents()
+                assert widget.isMinimized()
+                widget.showNormal()
+        finally:
+            ps.close()
+    finally:
+        editor.close()
+        window.close()
 
 
 def wait_for(app, condition, timeout=15):
